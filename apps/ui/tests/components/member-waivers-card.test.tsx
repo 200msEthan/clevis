@@ -1,9 +1,10 @@
-import { cleanup, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const listMock = vi.fn()
 const waiversMock = vi.fn()
+const withdrawMock = vi.fn()
 
 vi.mock("@/lib/api/client", () => ({
   api: {
@@ -11,7 +12,10 @@ vi.mock("@/lib/api/client", () => ({
       checks: () => Promise.resolve([{ id: "c1", title: "Branch protection", org_wide_only: false }]),
       list: () => waiversMock(),
     },
-    waiverRequests: { list: (...a: unknown[]) => listMock(...a) },
+    waiverRequests: {
+      list: (...a: unknown[]) => listMock(...a),
+      withdraw: (...a: unknown[]) => withdrawMock(...a),
+    },
   },
 }))
 
@@ -48,11 +52,12 @@ function mount() {
 beforeEach(() => {
   listMock.mockReset()
   waiversMock.mockReset()
+  withdrawMock.mockReset()
 })
 afterEach(cleanup)
 
 describe("MemberWaiversCard", () => {
-  it("shows each request's status and decider, and active waivers, with no actions", async () => {
+  it("shows each request's status and decider, and active waivers, with Withdraw on the pending one only", async () => {
     listMock.mockResolvedValue([
       request({ id: 1 }),
       request({ id: 2, status: "denied", decided_by: "boss@e.com", decision_note: "fix it" }),
@@ -81,8 +86,35 @@ describe("MemberWaiversCard", () => {
     const active = screen.getByRole("list", { name: "Active waivers" })
     expect(within(active).getAllByRole("listitem")).toHaveLength(1)
     expect(active.textContent).toContain("accepted")
-    expect(screen.queryByRole("button")).toBeNull()
+    expect(screen.getAllByRole("button")).toEqual([within(rows[0]).getByRole("button", { name: /^Withdraw your request/ })])
     expect(listMock).toHaveBeenCalledWith("acme")
+  })
+
+  it("withdraws a pending request, and the row goes away", async () => {
+    listMock.mockResolvedValueOnce([request({ id: 1 }), request({ id: 2, repos: null })]).mockResolvedValue([request({ id: 1 })])
+    waiversMock.mockResolvedValue([])
+    withdrawMock.mockResolvedValue(undefined)
+    mount()
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Withdraw your request to waive Branch protection (whole organization)" }),
+    )
+    await vi.waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1))
+    expect(screen.getByRole("listitem").textContent).toContain("legacy")
+    expect(withdrawMock.mock.calls).toEqual([["acme", 2]])
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("says why a withdrawal failed, and shows what became of the request", async () => {
+    listMock
+      .mockResolvedValueOnce([request({ id: 1 })])
+      .mockResolvedValue([request({ id: 1, status: "denied", decided_by: "boss@e.com" })])
+    waiversMock.mockResolvedValue([])
+    withdrawMock.mockRejectedValue(new Error("Only a pending waiver request can be withdrawn"))
+    mount()
+    fireEvent.click(await screen.findByRole("button", { name: /^Withdraw/ }))
+    expect((await screen.findByRole("alert")).textContent).toContain("Only a pending waiver request can be withdrawn")
+    await vi.waitFor(() => expect(screen.getByRole("listitem").textContent).toContain("denied by boss@e.com"))
+    expect(screen.queryByRole("button", { name: /^Withdraw/ })).toBeNull()
   })
 
   it("renders nothing when there is nothing to show", async () => {

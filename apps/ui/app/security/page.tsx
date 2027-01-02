@@ -913,7 +913,7 @@ export default function SecurityPage() {
         )}
       </div>
 
-      {memberWaiverOrg && <MemberWaiversCard orgLogin={memberWaiverOrg} />}
+      {memberWaiverOrg && <MemberWaiversCard key={memberWaiverOrg} orgLogin={memberWaiverOrg} />}
       {linked && !(matrixIsForOwner && (matrixMutation.data || matrixMutation.isPending || matrixMutation.error)) && (
         <div className="mt-6">{secretsCard}</div>
       )}

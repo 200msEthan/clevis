@@ -1,9 +1,10 @@
 "use client"
 
-import { useQuery } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { api } from "@/lib/api/client"
 import { SectionError } from "@/components/section-error"
 import { Time } from "@/components/time"
+import { Button } from "@/components/ui/button"
 import { useWaivableChecks } from "@/lib/use-waivable-checks"
 import type { CheckWaiver, WaiverRequest } from "@/lib/api/types"
 
@@ -16,9 +17,10 @@ const STATUS_CLASS: Record<WaiverRequest["status"], string> = {
 const scopeOf = (repos: string[] | null) => (repos ? repos.join(", ") : "whole organization")
 
 /** For a member who is not an org admin: what happened to the waivers they asked for, and which waivers apply to the
- * org now. Read-only (deciding and revoking are admin actions on the org settings page). Renders nothing when there is
- * neither. For an admin the API would return everyone's requests, so only render it for members. */
+ * org now. They can withdraw their own pending request here; deciding and revoking are admin actions on the org settings
+ * page. Renders nothing when there is neither. For an admin the API would return everyone's requests, so only render it for members. */
 export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
+  const queryClient = useQueryClient()
   const { titleOf } = useWaivableChecks(orgLogin)
   const requests = useQuery<WaiverRequest[]>({
     queryKey: ["waiver-requests", orgLogin, "mine"],
@@ -33,11 +35,17 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
     refetchInterval: 60_000,
   })
 
+  const withdraw = useMutation({
+    mutationFn: (id: number) => api.waiverRequests.withdraw(orgLogin, id),
+    // Also after an error: an admin may have decided the request in the meantime.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["waiver-requests", orgLogin] }),
+  })
+
   const mine = requests.data ?? []
   const active = (waivers.data ?? []).filter((w) => w.active)
   // Also when a refresh fails: the rows kept from the last good load may be out of date.
   const error = requests.error || waivers.error
-  if (!error && mine.length === 0 && active.length === 0) return null
+  if (!error && !withdraw.error && mine.length === 0 && active.length === 0) return null
 
   /** When the waiver an approval created ends. The admin may have changed the requested date, or revoked it since. */
   function outcome(r: WaiverRequest) {
@@ -69,18 +77,37 @@ export function MemberWaiversCard({ orgLogin }: { orgLogin: string }) {
           <h3 className="px-4 pt-3 text-xs font-medium">Your requests</h3>
           <ul aria-label="Your waiver requests" className="divide-y divide-border">
             {mine.map((r) => (
-              <li key={r.id} className="px-4 py-2 text-xs">
-                <p className="font-medium text-foreground">
-                  {titleOf(r.check_id)}
-                  <span className="ml-2 text-muted-foreground font-normal">{scopeOf(r.repos)}</span>
-                </p>
-                <p className="text-muted-foreground">
-                  <span className={`font-medium ${STATUS_CLASS[r.status]}`}>{r.status}</span> {outcome(r)}
-                </p>
+              <li key={r.id} className="px-4 py-2 flex items-start justify-between gap-3 text-xs">
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium text-foreground">
+                    {titleOf(r.check_id)}
+                    <span className="ml-2 text-muted-foreground font-normal">{scopeOf(r.repos)}</span>
+                  </p>
+                  <p className="text-muted-foreground">
+                    <span className={`font-medium ${STATUS_CLASS[r.status]}`}>{r.status}</span> {outcome(r)}
+                  </p>
+                </div>
+                {r.status === "pending" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    disabled={withdraw.isPending}
+                    onClick={() => withdraw.mutate(r.id)}
+                    aria-label={`Withdraw your request to waive ${titleOf(r.check_id)} (${scopeOf(r.repos)})`}
+                  >
+                    Withdraw
+                  </Button>
+                )}
               </li>
             ))}
           </ul>
         </>
+      )}
+      {withdraw.isError && (
+        <p role="alert" className="px-4 py-2 text-xs text-destructive">
+          Couldn&apos;t withdraw the request: {withdraw.error.message}
+        </p>
       )}
       {active.length > 0 && (
         <>
